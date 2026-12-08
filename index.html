@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Internship Tracker</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main class="tracker">
+ <header class="page-header">
+  <h1>Internship Tracker</h1>
+  <p>Organize applications, track progress, and watch deadlines</p>
+</header>
+
+  <h2 id="form-title">Add an application</h2>
+  <div class="tracker-layout">
+  <section class="card application-form-panel" aria-labelledby="form-title">
+     <form id="application-form">
+    <p>
+      <label for="company">Company name (required)</label>
+      <input id="company" type="text" required>
+    </p>
+
+    <p>
+      <label for="position">Position (required)</label>
+      <input id="position" type="text" required>
+    </p>
+
+    <p>
+      <label for="deadline">Application deadline</label>
+      <input id="deadline" type="date">
+    </p>
+
+    <p>
+      <label for="job-link">Job link</label>
+      <!-- type checks the format -->
+      <input id="job-link" type="url" placeholder="https://example.com">  
+    </p>
+
+    <p>
+      <label for="notes">Notes</label>
+      <textarea id="notes" rows="4"></textarea>
+    </p>
+
+    <div class="form-actions">
+      <button id="submit-button" type="submit">Add application</button>
+      <button id="cancel-button" type="button" hidden>Cancel edit</button>
+    </div>
+
+    <p id="form-message" role="status"></p>
+  </form>
+  </section>
+  
+   <div class="tracker-content">
+    <section class="card" aria-labelledby="statistics-title">
+      <h2 id="statistics-title">Application statistics</h2>
+      <p id="total-applications"></p>
+      <ul id="status-counts"></ul>
+    </section>
+
+    <section class="card" aria-labelledby="applications-title">
+      <h2 id="applications-title">My applications</h2>
+
+      <div class="filter-controls">
+        <div>
+          <label for="company-search">Search by company</label>
+          <input id="company-search" type="search">
+        </div>
+
+        <div>
+          <label for="status-filter">Filter by status</label>
+          <select id="status-filter">
+            <option value="all">All statuses</option>
+            <option value="Did not apply">Did not apply</option>
+            <option value="Applied">Applied</option>
+            <option value="Interview">Interview</option>
+            <option value="Offer">Offer</option>
+            <option value="Rejected">Rejected</option>
+          </select>
+        </div>
+      </div>
+
+      <p id="empty-message">No applications yet.</p>
+      <p id="no-matches-message" hidden>No matching applications.</p>
+      <ul id="application-list"></ul>
+    </section>
+
+    <section class="card" aria-labelledby="deadlines-title">
+      <h2 id="deadlines-title">Upcoming deadlines</h2>
+      <p>Red deadlines are due today or within the next six days.</p>
+      <p id="no-upcoming-message">No upcoming deadlines.</p>
+      <ul id="upcoming-deadlines-list"></ul>
+    </section>
+  </div>
+</div>
+
+  </main>
+
+  <!-- Load the main.js file from the dist folder and execute it as a modern JavaScript module -->
+  <script type="module" src="./dist/main.js"></script>
+</body>
+</html>
+
+<!-- to run: npx tsc --watch -->

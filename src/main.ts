@@ -1,22 +1,34 @@
+import type { Session } from "@supabase/supabase-js";
+
+import { supabase } from "./config/supabase";
+
+import type {
+  Application,
+  ApplicationStatus
+} from "./types";
+
+import {
+  signIn,
+  signUp,
+  signOut
+} from "./services/authService";
+
+import { localStorageService } from "./services/localStorageService";
+import { supabaseService } from "./services/supabaseService";
+import type { StorageService } from "./services/storage";
+
 console.log("Tracker code loaded");
 
-type ApplicationStatus = | "Did not apply" | "Applied" | "Interview" | "Offer" | "Rejected";
+
+// APPLICATION TYPES AND STATE
+
 const allowedStatuses: ApplicationStatus[] = [
-      "Did not apply",
-      "Applied",
-      "Interview",
-      "Offer",
-      "Rejected"
-    ];
-interface Application { // describes what information each application holds
-  id: number;
-  company: string;
-  position: string;
-  deadline: string;
-  jobLink: string;
-  notes: string;
-  status: ApplicationStatus;
-}
+  "Did not apply",
+  "Applied",
+  "Interview",
+  "Offer",
+  "Rejected"
+];
 
 interface DeadlineInformation {
   text: string;
@@ -24,52 +36,518 @@ interface DeadlineInformation {
   isUrgent: boolean;
 }
 
-const storageKey = "internship-tracker-applications";
+interface AppState {
+  isAuthenticated: boolean;
+  userId: string | null;
+  userEmail: string | null;
+  isLoading: boolean;
+  error: string | null;
+  saveStatus: "saved" | "saving" | "error";
+}
 
-let applications: Application[] = []; //stores the application objects
+const appState: AppState = {
+  isAuthenticated: false,
+  userId: null,
+  userEmail: null,
+  isLoading: true,
+  error: null,
+  saveStatus: "saved"
+};
 
-let nextApplicationId: number = 1; // gives each new application a different number during this session
-let editingApplicationId: number | null = null; //remembers which application we are editing. null means we are adding a new one.
+// Stores the application objects
+let applications: Application[] = [];
+
+// Remembers which application we are editing.
+// Null means we are adding a new one.
+let editingApplicationId: string | null = null;
+
+// Guest mode is the default storage method.
+let activeStorage: StorageService = localStorageService;
+
+let sessionVersion = 0;
+let authBusy = false;
 
 
-//read the form and change the page:
-const applicationForm = document.querySelector<HTMLFormElement>("#application-form")!;
+// READ THE FORM AND CHANGE THE PAGE
 
-const companyInput = document.querySelector<HTMLInputElement>("#company")!;
-const positionInput = document.querySelector<HTMLInputElement>("#position")!;
-const deadlineInput = document.querySelector<HTMLInputElement>("#deadline")!;
-const jobLinkInput = document.querySelector<HTMLInputElement>("#job-link")!;
-const notesInput = document.querySelector<HTMLTextAreaElement>("#notes")!;
+const applicationForm =
+  document.querySelector<HTMLFormElement>(
+    "#application-form"
+  )!;
 
-const formTitle = document.querySelector<HTMLHeadingElement>("#form-title")!;
-const submitButton = document.querySelector<HTMLButtonElement>("#submit-button")!;
+const companyInput =
+  document.querySelector<HTMLInputElement>("#company")!;
 
-const cancelButton = document.querySelector<HTMLButtonElement>("#cancel-button")!;
+const positionInput =
+  document.querySelector<HTMLInputElement>("#position")!;
 
-const formMessage = document.querySelector<HTMLParagraphElement>("#form-message")!;
+const deadlineInput =
+  document.querySelector<HTMLInputElement>("#deadline")!;
 
-const applicationList = document.querySelector<HTMLUListElement>("#application-list")!;
+const jobLinkInput =
+  document.querySelector<HTMLInputElement>("#job-link")!;
 
-const emptyMessage = document.querySelector<HTMLParagraphElement>("#empty-message")!;
+const notesInput =
+  document.querySelector<HTMLTextAreaElement>("#notes")!;
 
-const companySearchInput = document.querySelector<HTMLInputElement>("#company-search")!;
+const formTitle =
+  document.querySelector<HTMLHeadingElement>("#form-title")!;
 
-const statusFilter = document.querySelector<HTMLSelectElement>("#status-filter")!;
+const submitButton =
+  document.querySelector<HTMLButtonElement>("#submit-button")!;
 
-const noMatchesMessage = document.querySelector<HTMLParagraphElement>("#no-matches-message")!;
+const cancelButton =
+  document.querySelector<HTMLButtonElement>("#cancel-button")!;
 
-const upcomingDeadlinesList = document.querySelector<HTMLUListElement>("#upcoming-deadlines-list")!;
+const formMessage =
+  document.querySelector<HTMLParagraphElement>("#form-message")!;
 
-const noUpcomingMessage = document.querySelector<HTMLParagraphElement>("#no-upcoming-message")!;
+const applicationList =
+  document.querySelector<HTMLUListElement>("#application-list")!;
 
-const totalApplicationsParagraph = document.querySelector<HTMLParagraphElement>( "#total-applications")!;
-const statusCountsList = document.querySelector<HTMLUListElement>("#status-counts")!;
+const emptyMessage =
+  document.querySelector<HTMLParagraphElement>("#empty-message")!;
 
-// function for displaying informaion:
+const companySearchInput =
+  document.querySelector<HTMLInputElement>("#company-search")!;
+
+const statusFilter =
+  document.querySelector<HTMLSelectElement>("#status-filter")!;
+
+const noMatchesMessage =
+  document.querySelector<HTMLParagraphElement>(
+    "#no-matches-message"
+  )!;
+
+const upcomingDeadlinesList =
+  document.querySelector<HTMLUListElement>(
+    "#upcoming-deadlines-list"
+  )!;
+
+const noUpcomingMessage =
+  document.querySelector<HTMLParagraphElement>(
+    "#no-upcoming-message"
+  )!;
+
+const totalApplicationsParagraph =
+  document.querySelector<HTMLParagraphElement>(
+    "#total-applications"
+  )!;
+
+const statusCountsList =
+  document.querySelector<HTMLUListElement>("#status-counts")!;
+
+
+// AUTHENTICATION ELEMENTS
+
+const guestView =
+  document.querySelector<HTMLDivElement>("#guest-view")!;
+
+const userView =
+  document.querySelector<HTMLDivElement>("#user-view")!;
+
+const signInButton =
+  document.querySelector<HTMLButtonElement>("#sign-in-btn")!;
+
+const signUpButton =
+  document.querySelector<HTMLButtonElement>("#sign-up-btn")!;
+
+const signOutButton =
+  document.querySelector<HTMLButtonElement>("#sign-out-btn")!;
+
+const userEmail =
+  document.querySelector<HTMLSpanElement>("#user-email")!;
+
+const connectionStatus =
+  document.querySelector<HTMLSpanElement>(
+    "#connection-status"
+  )!;
+
+
+// ERROR HANDLING
+
+function getErrorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "message" in error
+  ) {
+    return String(error.message);
+  }
+
+  return "Something went wrong. Please try again.";
+}
+
+function showSaveError(message: string): void {
+  appState.error = message;
+  appState.saveStatus = "error";
+
+  formMessage.textContent = message;
+
+  renderSaveStatus();
+}
+
+
+// AUTHENTICATION UI
+
+function renderAuthUI(): void {
+  guestView.hidden = appState.isAuthenticated;
+  userView.hidden = !appState.isAuthenticated;
+
+  userEmail.textContent = appState.userEmail || "";
+
+  signInButton.disabled =
+    !supabase || appState.isLoading || authBusy ||
+    appState.saveStatus === "saving";
+
+  signUpButton.disabled =
+    !supabase || appState.isLoading || authBusy ||
+    appState.saveStatus === "saving";
+
+  signOutButton.disabled =
+    appState.isLoading || authBusy ||
+    appState.saveStatus === "saving";
+
+  signInButton.title = supabase
+    ? ""
+    : "Cloud sync is not configured.";
+
+  signUpButton.title = signInButton.title;
+
+  renderSaveStatus();
+}
+
+
+// Displays the current storage and saving status
+
+function renderSaveStatus(): void {
+  submitButton.disabled =
+    appState.isLoading ||
+    appState.saveStatus === "saving" ||
+    authBusy;
+
+  if (appState.isLoading) {
+    connectionStatus.textContent = "Loading...";
+    return;
+  }
+
+  if (appState.saveStatus === "saving") {
+    connectionStatus.textContent = "Saving...";
+    return;
+  }
+
+  if (appState.saveStatus === "error") {
+    connectionStatus.textContent = "Sync error";
+    return;
+  }
+
+  connectionStatus.textContent = appState.isAuthenticated
+    ? "Cloud connected"
+    : "Guest mode";
+}
+
+
+// SESSION HANDLER
+
+async function handleAuthSession(
+  session: Session | null
+): Promise<void> {
+
+  const version = ++sessionVersion;
+
+  appState.isLoading = true;
+  appState.error = null;
+  appState.saveStatus = "saved";
+
+  appState.isAuthenticated = session !== null;
+  appState.userId = session?.user.id ?? null;
+  appState.userEmail = session?.user.email ?? null;
+
+  // Choose storage based on authentication.
+  activeStorage = session
+    ? supabaseService
+    : localStorageService;
+
+  // Immediately remove the previous account's data.
+  applications = [];
+
+  resetApplicationForm();
+  renderAuthUI();
+  displayApplications();
+
+  try {
+    const loadedApplications =
+      await activeStorage.getAll();
+
+    // Ignore an old request if the session has changed.
+    if (version !== sessionVersion) return;
+
+    applications = loadedApplications;
+
+  } catch (error) {
+    if (version !== sessionVersion) return;
+
+    console.error("Failed to load applications:", error);
+
+    showSaveError(
+      "Unable to load your applications: " +
+      getErrorMessage(error)
+    );
+
+  } finally {
+    if (version === sessionVersion) {
+      appState.isLoading = false;
+
+      renderAuthUI();
+      displayApplications();
+    }
+  }
+}
+
+
+// AUTHENTICATION DIALOG
+
+// Creates a form for entering an email and password.
+// Passwords are hidden instead of using a regular prompt.
+
+interface AuthCredentials {
+  email: string;
+  password: string;
+}
+
+function requestCredentials(
+  mode: "sign-in" | "sign-up"
+): Promise<AuthCredentials | null> {
+
+  return new Promise((resolve) => {
+
+    const dialog = document.createElement("dialog");
+
+    dialog.style.padding = "24px";
+    dialog.style.border = "1px solid #d1d5db";
+    dialog.style.borderRadius = "12px";
+    dialog.style.width = "min(400px, 90vw)";
+
+    const form = document.createElement("form");
+
+    form.style.display = "grid";
+    form.style.gap = "12px";
+
+    const heading = document.createElement("h2");
+
+    heading.textContent =
+      mode === "sign-in"
+        ? "Sign in"
+        : "Create account";
+
+    const emailLabel = document.createElement("label");
+
+    emailLabel.textContent = "Email";
+    emailLabel.htmlFor = "auth-email";
+
+    const emailInput = document.createElement("input");
+
+    emailInput.id = "auth-email";
+    emailInput.type = "email";
+    emailInput.placeholder = "you@example.com";
+    emailInput.autocomplete = "email";
+    emailInput.required = true;
+
+    const passwordLabel = document.createElement("label");
+
+    passwordLabel.textContent = "Password";
+    passwordLabel.htmlFor = "auth-password";
+
+    const passwordInput = document.createElement("input");
+
+    passwordInput.id = "auth-password";
+    passwordInput.type = "password";
+    passwordInput.required = true;
+
+    passwordInput.autocomplete =
+      mode === "sign-in"
+        ? "current-password"
+        : "new-password";
+
+    if (mode === "sign-up") {
+      passwordInput.minLength = 6;
+    }
+
+    const confirmButton = document.createElement("button");
+
+    confirmButton.type = "submit";
+
+    confirmButton.textContent =
+      mode === "sign-in"
+        ? "Sign in"
+        : "Create account";
+
+    const closeButton = document.createElement("button");
+
+    closeButton.type = "button";
+    closeButton.textContent = "Cancel";
+
+    let finished = false;
+
+    function finish(
+      credentials: AuthCredentials | null
+    ): void {
+      if (finished) return;
+
+      finished = true;
+
+      dialog.close();
+      dialog.remove();
+
+      resolve(credentials);
+    }
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+
+      finish({
+        email: emailInput.value.trim(),
+        password: passwordInput.value
+      });
+    });
+
+    closeButton.addEventListener("click", () => {
+      finish(null);
+    });
+
+    dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      finish(null);
+    });
+
+    form.append(
+      heading,
+      emailLabel,
+      emailInput,
+      passwordLabel,
+      passwordInput,
+      confirmButton,
+      closeButton
+    );
+
+    dialog.appendChild(form);
+    document.body.appendChild(dialog);
+
+    dialog.showModal();
+
+    emailInput.focus();
+  });
+}
+
+
+// SIGN IN
+
+async function handleSignIn(): Promise<void> {
+  if (authBusy || !supabase) return;
+
+  authBusy = true;
+  renderAuthUI();
+
+  try {
+    const credentials =
+      await requestCredentials("sign-in");
+
+    if (!credentials) return;
+
+    await signIn(
+      credentials.email,
+      credentials.password
+    );
+
+    // The authentication listener loads account data.
+
+  } catch (error) {
+    console.error("Sign-in failed:", error);
+
+    alert(getErrorMessage(error));
+
+  } finally {
+    authBusy = false;
+    renderAuthUI();
+  }
+}
+
+
+// CREATE ACCOUNT
+
+async function handleSignUp(): Promise<void> {
+  if (authBusy || !supabase) return;
+
+  authBusy = true;
+  renderAuthUI();
+
+  try {
+    const credentials =
+      await requestCredentials("sign-up");
+
+    if (!credentials) return;
+
+    const data = await signUp(
+      credentials.email,
+      credentials.password
+    );
+
+    if (!data.session) {
+      alert(
+        "Please check your email to confirm your account."
+      );
+    } else {
+      alert("Your account has been created!");
+    }
+
+  } catch (error) {
+    console.error("Sign-up failed:", error);
+
+    alert(getErrorMessage(error));
+
+  } finally {
+    authBusy = false;
+    renderAuthUI();
+  }
+}
+
+
+// SIGN OUT
+
+async function handleSignOut(): Promise<void> {
+  if (authBusy) return;
+
+  authBusy = true;
+  renderAuthUI();
+
+  try {
+    await signOut();
+
+    // The authentication listener restores guest mode.
+
+  } catch (error) {
+    console.error("Sign-out failed:", error);
+
+    alert(getErrorMessage(error));
+
+  } finally {
+    authBusy = false;
+    renderAuthUI();
+  }
+}
+
+
+// FUNCTION FOR DISPLAYING INFORMATION
+
 function createDetailParagraph(
   label: string,
   value: string
 ): HTMLParagraphElement {
+
   const paragraph = document.createElement("p");
 
   paragraph.textContent = `${label}: ${value}`;
@@ -77,21 +555,13 @@ function createDetailParagraph(
   return paragraph;
 }
 
-// 
-function saveApplications(): void {
-  try {
-    const applicationsJson = JSON.stringify(applications); // converts the array into JSON text
 
-    localStorage.setItem(storageKey, applicationsJson);
-  } catch (error) {
-    console.error("Could not save applications:", error);
+// Checks whether a value is one of our allowed statuses.
 
-    formMessage.textContent ="Your changes could not be saved. They may be lost after a refresh.";
-  }
-}
+function isApplicationStatus(
+  value: unknown
+): value is ApplicationStatus {
 
-// checks whether a value is one of our allowed statuses
-function isApplicationStatus(value: unknown): value is ApplicationStatus {
   return (
     value === "Did not apply" ||
     value === "Applied" ||
@@ -101,64 +571,71 @@ function isApplicationStatus(value: unknown): value is ApplicationStatus {
   );
 }
 
-// checks if application form is valid
-function isApplication(value: unknown): value is Application {
-  if (typeof value !== "object" || value === null) {
-    return false;
-  }
 
-  const application = value as Record<string, unknown>;
+// DISPLAY APPLICATIONS
 
-  return (
-    typeof application.id === "number" &&
-    Number.isSafeInteger(application.id) &&
-    application.id > 0 &&
-    typeof application.company === "string" &&
-    typeof application.position === "string" &&
-    typeof application.deadline === "string" &&
-    typeof application.jobLink === "string" &&
-    typeof application.notes === "string" &&
-    isApplicationStatus(application.status)
-  );
-}
-
-// function to display applications
 function displayApplications(): void {
+
   applicationList.replaceChildren();
 
-  const matchingApplications = getMatchingApplications();
+  const matchingApplications =
+    getMatchingApplications();
 
-  emptyMessage.hidden = applications.length > 0;
+  emptyMessage.hidden =
+    appState.isLoading || applications.length > 0;
 
   noMatchesMessage.hidden =
+    appState.isLoading ||
     applications.length === 0 ||
     matchingApplications.length > 0;
 
+  const controlsDisabled =
+    appState.isLoading ||
+    appState.saveStatus === "saving" ||
+    authBusy;
+
   for (const application of matchingApplications) {
+
     const listItem = document.createElement("li");
+
     listItem.className = "application-item";
 
     const heading = document.createElement("h3");
+
     heading.textContent =
       `${application.company}: ${application.position}`;
 
     listItem.appendChild(heading);
 
-    // application dropdown menu:
-    const statusParagraph = document.createElement("p");
 
-    const statusLabel = document.createElement("label");
+    // Application dropdown menu
+
+    const statusParagraph =
+      document.createElement("p");
+
+    const statusLabel =
+      document.createElement("label");
+
     statusLabel.textContent = "Status: ";
-    statusLabel.htmlFor = `status-${application.id}`;
 
-    const statusSelect = document.createElement("select");
+    statusLabel.htmlFor =
+      `status-${application.id}`;
+
+    const statusSelect =
+      document.createElement("select");
+
     statusSelect.className = "status-select";
-    statusSelect.dataset.status = application.status;
-    statusSelect.id = `status-${application.id}`;
 
-    
+    statusSelect.dataset.status =
+      application.status;
+
+    statusSelect.id =
+      `status-${application.id}`;
+
+    statusSelect.disabled = controlsDisabled;
 
     for (const status of allowedStatuses) {
+
       const option = document.createElement("option");
 
       option.value = status;
@@ -167,41 +644,87 @@ function displayApplications(): void {
       statusSelect.appendChild(option);
     }
 
-statusSelect.value = application.status;
+    statusSelect.value = application.status;
 
-statusSelect.addEventListener("change", () => {
-  const selectedStatus = statusSelect.value;
+    statusSelect.addEventListener("change", () => {
 
-  if (isApplicationStatus(selectedStatus)) {
-    updateApplicationStatus(application.id, selectedStatus);
-  }
-  });
+      const selectedStatus = statusSelect.value;
 
-  statusParagraph.appendChild(statusLabel);
-  statusParagraph.appendChild(statusSelect);
+      if (isApplicationStatus(selectedStatus)) {
 
-  listItem.appendChild(statusParagraph);
+        void updateApplicationStatus(
+          application.id,
+          selectedStatus
+        );
+      }
+    });
 
-   const deadlineInformation = checkDeadline(application.deadline);
+    statusParagraph.appendChild(statusLabel);
+    statusParagraph.appendChild(statusSelect);
 
-const deadlineParagraph = createDetailParagraph(
-  "Deadline",
-  deadlineInformation.text
-);
+    listItem.appendChild(statusParagraph);
 
-deadlineParagraph.classList.toggle(
-  "urgent-deadline",
-  deadlineInformation.isUrgent
-);
 
-listItem.appendChild(deadlineParagraph);
+    // Deadline information
 
-    listItem.appendChild(
+    const deadlineInformation =
+      checkDeadline(application.deadline);
+
+    const deadlineParagraph =
       createDetailParagraph(
-        "Job link",
-        application.jobLink || "Not provided"
-      )
+        "Deadline",
+        deadlineInformation.text
+      );
+
+    deadlineParagraph.classList.toggle(
+      "urgent-deadline",
+      deadlineInformation.isUrgent
     );
+
+    listItem.appendChild(deadlineParagraph);
+
+
+    // Job link
+
+    const linkParagraph =
+      document.createElement("p");
+
+    linkParagraph.textContent = "Job link: ";
+
+    if (application.jobLink) {
+      try {
+        const url = new URL(application.jobLink);
+
+        if (
+          url.protocol !== "https:" &&
+          url.protocol !== "http:"
+        ) {
+          throw new Error("Invalid URL");
+        }
+
+        const link = document.createElement("a");
+
+        link.href = url.href;
+        link.textContent = "View job posting";
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+
+        linkParagraph.appendChild(link);
+
+      } catch {
+        linkParagraph.append(
+          application.jobLink
+        );
+      }
+
+    } else {
+      linkParagraph.append("Not provided");
+    }
+
+    listItem.appendChild(linkParagraph);
+
+
+    // Notes
 
     listItem.appendChild(
       createDetailParagraph(
@@ -210,25 +733,43 @@ listItem.appendChild(deadlineParagraph);
       )
     );
 
-    const editButton = document.createElement("button");
+
+    // Edit button
+
+    const editButton =
+      document.createElement("button");
+
     editButton.type = "button";
     editButton.textContent = "Edit";
+    editButton.disabled = controlsDisabled;
 
     editButton.addEventListener("click", () => {
       startEditingApplication(application.id);
     });
 
-    const deleteButton = document.createElement("button");
+
+    // Delete button
+
+    const deleteButton =
+      document.createElement("button");
+
     deleteButton.className = "delete-button";
     deleteButton.type = "button";
     deleteButton.textContent = "Delete";
+    deleteButton.disabled = controlsDisabled;
 
     deleteButton.addEventListener("click", () => {
-      deleteApplication(application.id);
+      void deleteApplication(application.id);
     });
 
-    const actionButtons = document.createElement("div");
-    actionButtons.className = "application-actions";
+
+    // Application action buttons
+
+    const actionButtons =
+      document.createElement("div");
+
+    actionButtons.className =
+      "application-actions";
 
     actionButtons.appendChild(editButton);
     actionButtons.appendChild(deleteButton);
@@ -237,78 +778,203 @@ listItem.appendChild(deadlineParagraph);
 
     applicationList.appendChild(listItem);
   }
+
   displayUpcomingDeadlines();
   displayApplicationStatistics();
 }
 
-// returns the form to adding mode after submitting or canceling an edit
+
+// Returns the form to adding mode after submitting
+// or canceling an edit.
+
 function resetApplicationForm(): void {
+
   applicationForm.reset();
 
   editingApplicationId = null;
 
   formTitle.textContent = "Add an application";
+
   submitButton.textContent = "Add application";
+
   cancelButton.hidden = true;
+
   formMessage.textContent = "";
 }
 
-// Add application:
-function handleApplicationSubmit(event: SubmitEvent): void {
-  event.preventDefault(); // stops the form from refreshing the page
 
-  const company = companyInput.value.trim(); // trim(): removes spaces from the beginning and end of text
+// Checks whether the user can currently modify data.
+
+function canModifyApplications(): boolean {
+  return (
+    !appState.isLoading &&
+    !authBusy &&
+    appState.saveStatus !== "saving"
+  );
+}
+
+
+// Changes the saving status and updates the page.
+
+function setSaving(): void {
+  appState.saveStatus = "saving";
+  appState.error = null;
+
+  formMessage.textContent = "Saving...";
+
+  renderAuthUI();
+  displayApplications();
+}
+
+function setSaved(message: string): void {
+  appState.saveStatus = "saved";
+  appState.error = null;
+
+  formMessage.textContent = message;
+
+  renderAuthUI();
+  displayApplications();
+}
+
+
+// ADD OR EDIT APPLICATION
+
+async function handleApplicationSubmit(
+  event: SubmitEvent
+): Promise<void> {
+
+  // Stops the form from refreshing the page.
+  event.preventDefault();
+
+  if (!canModifyApplications()) return;
+
+  // trim() removes spaces from the beginning
+  // and end of text.
+
+  const company = companyInput.value.trim();
+
   const position = positionInput.value.trim();
+
   const deadline = deadlineInput.value;
+
   const jobLink = jobLinkInput.value.trim();
+
   const notes = notesInput.value.trim();
 
   if (company === "" || position === "") {
-    formMessage.textContent = "Please enter a company and position.";
+
+    formMessage.textContent =
+      "Please enter a company and position.";
+
     return;
   }
 
-  if (editingApplicationId === null) {
-    const newApplication: Application = {
-      id: nextApplicationId,
-      company: company,
-      position: position,
-      deadline: deadline,
-      jobLink: jobLink,
-      notes: notes,
-      status: "Applied"
-    };
+  const version = sessionVersion;
+  const storage = activeStorage;
+  const editingId = editingApplicationId;
 
-    applications.push(newApplication);
-    nextApplicationId++;
-  } else {
-    const applicationToEdit = applications.find(
-      (application) => application.id === editingApplicationId
-    );
+  setSaving();
 
-    if (!applicationToEdit) {
-      formMessage.textContent = "This application could not be found.";
-      return;
+  try {
+
+    if (editingId === null) {
+
+      const newApplication: Application = {
+
+        // Creates a unique ID that works across devices.
+        id: crypto.randomUUID(),
+
+        company: company,
+        position: position,
+        deadline: deadline,
+        jobLink: jobLink,
+        notes: notes,
+        status: "Applied"
+      };
+
+      // Save using either localStorage or Supabase.
+      await storage.add(newApplication);
+
+      if (version !== sessionVersion) return;
+
+      applications.push(newApplication);
+
+      resetApplicationForm();
+
+      setSaved("Application added successfully!");
+
+    } else {
+
+      const applicationToEdit =
+        applications.find(
+          (application) =>
+            application.id === editingId
+        );
+
+      if (!applicationToEdit) {
+        throw new Error(
+          "This application could not be found."
+        );
+      }
+
+      const updates: Partial<Application> = {
+        company,
+        position,
+        deadline,
+        jobLink,
+        notes
+      };
+
+      await storage.update(editingId, updates);
+
+      if (version !== sessionVersion) return;
+
+      // Update the array only after successful saving.
+      applications = applications.map(
+        (application) =>
+          application.id === editingId
+            ? { ...application, ...updates }
+            : application
+      );
+
+      resetApplicationForm();
+
+      setSaved("Application updated successfully!");
     }
 
-    applicationToEdit.company = company;
-    applicationToEdit.position = position;
-    applicationToEdit.deadline = deadline;
-    applicationToEdit.jobLink = jobLink;
-    applicationToEdit.notes = notes;
-  }
+  } catch (error) {
 
-  resetApplicationForm();
-  displayApplications();
-  saveApplications();
+    if (version !== sessionVersion) return;
+
+    console.error("Could not save application:", error);
+
+    showSaveError(
+      "Could not save application: " +
+      getErrorMessage(error)
+    );
+
+    renderAuthUI();
+    displayApplications();
+  }
 }
 
-// load an application into the form for editing
-//"Edit" copies the saved information into the form. The array changes only when the user clicks Save changes
-function startEditingApplication(applicationId: number): void {
-  const applicationToEdit = applications.find(
-    (application) => application.id === applicationId
-  );
+
+// LOAD AN APPLICATION INTO THE FORM FOR EDITING
+
+// "Edit" copies the saved information into the form.
+// The array changes only when the user clicks Save changes.
+
+function startEditingApplication(
+  applicationId: string
+): void {
+
+  if (!canModifyApplications()) return;
+
+  const applicationToEdit =
+    applications.find(
+      (application) =>
+        application.id === applicationId
+    );
 
   if (!applicationToEdit) {
     return;
@@ -317,46 +983,97 @@ function startEditingApplication(applicationId: number): void {
   editingApplicationId = applicationToEdit.id;
 
   companyInput.value = applicationToEdit.company;
+
   positionInput.value = applicationToEdit.position;
+
   deadlineInput.value = applicationToEdit.deadline;
+
   jobLinkInput.value = applicationToEdit.jobLink;
+
   notesInput.value = applicationToEdit.notes;
 
   formTitle.textContent = "Edit application";
+
   submitButton.textContent = "Save changes";
+
   cancelButton.hidden = false;
+
   formMessage.textContent = "";
 
   companyInput.focus();
 }
 
-// Delete:
-// If the deleted application was being edited, we also reset the form
-function deleteApplication(applicationId: number): void {
-  const applicationIndex = applications.findIndex(
-    (application) => application.id === applicationId
+
+// DELETE APPLICATION
+
+// If the deleted application was being edited,
+// we also reset the form.
+
+async function deleteApplication(
+  applicationId: string
+): Promise<void> {
+
+  if (!canModifyApplications()) return;
+
+  const confirmed = confirm(
+    "Are you sure you want to delete this application?"
   );
 
-  if (applicationIndex === -1) {
-    return;
+  if (!confirmed) return;
+
+  const version = sessionVersion;
+  const storage = activeStorage;
+
+  setSaving();
+
+  try {
+
+    await storage.delete(applicationId);
+
+    if (version !== sessionVersion) return;
+
+    // Remove from memory only after successful deletion.
+    applications = applications.filter(
+      (application) =>
+        application.id !== applicationId
+    );
+
+    if (editingApplicationId === applicationId) {
+      resetApplicationForm();
+    }
+
+    setSaved("Application deleted successfully.");
+
+  } catch (error) {
+
+    if (version !== sessionVersion) return;
+
+    console.error("Failed to delete application:", error);
+
+    showSaveError(
+      "Could not delete application: " +
+      getErrorMessage(error)
+    );
+
+    renderAuthUI();
+    displayApplications();
   }
-
-  applications.splice(applicationIndex, 1); // removes one item at that position
-
-  if (editingApplicationId === applicationId) {
-    resetApplicationForm();
-  }
-
-  displayApplications();
-  saveApplications();
 }
 
-// (empty search matches every company)
+
+// SEARCH AND FILTER
+
+// Empty search matches every company.
+
 function getMatchingApplications(): Application[] {
-  const searchText = companySearchInput.value.trim().toLowerCase();
+
+  const searchText =
+    companySearchInput.value.trim().toLowerCase();
+
   const selectedStatus = statusFilter.value;
 
   return applications.filter((application) => {
+
     const matchesCompany = application.company
       .toLowerCase()
       .includes(searchText);
@@ -369,80 +1086,74 @@ function getMatchingApplications(): Application[] {
   });
 }
 
-// LOAD FUNCTIONS
-function loadApplications(): void {
-  try {
-    const savedApplications = localStorage.getItem(storageKey);
 
-    if (savedApplications === null) {
-      return;
-    }
+// UPDATE APPLICATION STATUS
 
-    const parsedData: unknown = JSON.parse(savedApplications);
+// Finds the application by ID, changes its status,
+// updates the page, and saves the application.
 
-    if (!Array.isArray(parsedData)) {
-      throw new Error("Saved applications must be an array.");
-    }
-
-    const loadedApplications: Application[] = [];
-
-    for (const item of parsedData) {
-      if (!isApplication(item)) {
-        throw new Error("A saved application has invalid information.");
-      }
-
-      const duplicateId = loadedApplications.some(
-        (application) => application.id === item.id
-      );
-
-      if (duplicateId) {
-        throw new Error("Saved applications contain duplicate IDs.");
-      }
-
-      loadedApplications.push(item);
-    }
-
-    applications = loadedApplications;
-
-    let highestId = 0;
-
-    for (const application of applications) {
-      if (application.id > highestId) {
-        highestId = application.id;
-      }
-    }
-
-    nextApplicationId = highestId + 1;
-  } catch (error) {
-    console.error("Could not load applications:", error);
-
-    formMessage.textContent =
-      "Saved applications could not be loaded.";
-  }
-}
-
-// update: finds the application by ID, changes its status, updates the page, and saves the array
-function updateApplicationStatus(
-  applicationId: number,
+async function updateApplicationStatus(
+  applicationId: string,
   newStatus: ApplicationStatus
-): void {
-  const applicationToUpdate = applications.find(
-    (application) => application.id === applicationId
-  );
+): Promise<void> {
+
+  if (!canModifyApplications()) return;
+
+  const applicationToUpdate =
+    applications.find(
+      (application) =>
+        application.id === applicationId
+    );
 
   if (!applicationToUpdate) {
     return;
   }
 
-  applicationToUpdate.status = newStatus;
+  const version = sessionVersion;
+  const storage = activeStorage;
 
-  displayApplications();
-  saveApplications();
+  setSaving();
+
+  try {
+
+    await storage.update(applicationId, {
+      status: newStatus
+    });
+
+    if (version !== sessionVersion) return;
+
+    applicationToUpdate.status = newStatus;
+
+    setSaved("Status updated successfully.");
+
+  } catch (error) {
+
+    if (version !== sessionVersion) return;
+
+    console.error("Failed to update status:", error);
+
+    showSaveError(
+      "Could not update status: " +
+      getErrorMessage(error)
+    );
+
+    renderAuthUI();
+    displayApplications();
+  }
 }
 
-// function that counts days until deadline (if we passed deadline or not)
-function checkDeadline(deadline: string): DeadlineInformation {
-  if (deadline === "") {
+
+// DEADLINE INFORMATION
+
+// Counts days until the deadline and checks
+// whether the deadline has already passed.
+
+function checkDeadline(
+  deadline: string
+): DeadlineInformation {
+
+  if (!deadline) {
+
     return {
       text: "No deadline",
       daysRemaining: null,
@@ -450,11 +1161,15 @@ function checkDeadline(deadline: string): DeadlineInformation {
     };
   }
 
-  const [year, month, day] = deadline.split("-").map(Number);
+  const [year, month, day] =
+    deadline.split("-").map(Number);
 
   const today = new Date();
 
-  const todayCalendarDate = Date.UTC( // gives those calendar dates a consistent number for subtraction, avoiding daylight-saving differences
+  // Gives calendar dates a consistent number
+  // for subtraction, avoiding daylight-saving differences.
+
+  const todayCalendarDate = Date.UTC(
     today.getFullYear(),
     today.getMonth(),
     today.getDate()
@@ -466,11 +1181,23 @@ function checkDeadline(deadline: string): DeadlineInformation {
     day
   );
 
-  const millisecondsPerDay = 24 * 60 * 60 * 1000;
+  if (!Number.isFinite(deadlineCalendarDate)) {
+    return {
+      text: "Invalid deadline",
+      daysRemaining: null,
+      isUrgent: false
+    };
+  }
 
-  const daysRemaining = (deadlineCalendarDate - todayCalendarDate) / millisecondsPerDay; 
+  const millisecondsPerDay =
+    24 * 60 * 60 * 1000;
+
+  const daysRemaining =
+    (deadlineCalendarDate - todayCalendarDate) /
+    millisecondsPerDay;
 
   if (daysRemaining < 0) {
+
     return {
       text: `${deadline} — Passed`,
       daysRemaining: daysRemaining,
@@ -479,6 +1206,7 @@ function checkDeadline(deadline: string): DeadlineInformation {
   }
 
   if (daysRemaining === 0) {
+
     return {
       text: `${deadline} — Due today`,
       daysRemaining: daysRemaining,
@@ -487,36 +1215,64 @@ function checkDeadline(deadline: string): DeadlineInformation {
   }
 
   return {
-    text: `${deadline} — ${daysRemaining} days remaining`,
+
+    text:
+      `${deadline} — ${daysRemaining} ` +
+      `${daysRemaining === 1 ? "day" : "days"} remaining`,
+
     daysRemaining: daysRemaining,
-    isUrgent: daysRemaining < 7 // deadline is urgent when it is in 1-6 days
+
+    // Deadline is urgent when it is in 1–6 days.
+    isUrgent: daysRemaining < 7
   };
 }
 
-// displays upcoming deadlines
-function displayUpcomingDeadlines(): void {
-  upcomingDeadlinesList.replaceChildren();
-  // dates from the date input use YYYY-MM-DD, so sorting these strings places them in calendar order
-  const upcomingApplications = applications.filter((application) => { // creates a separate array. Sorting it does not rearrange main array
-    const information = checkDeadline(application.deadline);
 
-    return (
-      information.daysRemaining !== null &&
-      information.daysRemaining >= 0
+// DISPLAY UPCOMING DEADLINES
+
+function displayUpcomingDeadlines(): void {
+
+  upcomingDeadlinesList.replaceChildren();
+
+  // Creates a separate array.
+  // Sorting it does not rearrange the main array.
+
+  const upcomingApplications =
+    applications.filter((application) => {
+
+      const information =
+        checkDeadline(application.deadline);
+
+      return (
+        information.daysRemaining !== null &&
+        information.daysRemaining >= 0
+      );
+    });
+
+  // Dates from the date input use YYYY-MM-DD,
+  // so sorting these strings places them in calendar order.
+
+  upcomingApplications.sort((first, second) => {
+
+    return first.deadline.localeCompare(
+      second.deadline
     );
   });
 
-  upcomingApplications.sort((first, second) => {
-    return first.deadline.localeCompare(second.deadline);
-  });
-
-  noUpcomingMessage.hidden = upcomingApplications.length > 0;
+  noUpcomingMessage.hidden =
+    appState.isLoading ||
+    upcomingApplications.length > 0;
 
   for (const application of upcomingApplications) {
-    const information = checkDeadline(application.deadline);
+
+    const information =
+      checkDeadline(application.deadline);
+
     const listItem = document.createElement("li");
 
-    listItem.textContent = `${application.company} — ${application.position}: ` + information.text;
+    listItem.textContent =
+      `${application.company} — ${application.position}: ` +
+      information.text;
 
     listItem.classList.toggle(
       "urgent-deadline",
@@ -527,18 +1283,29 @@ function displayUpcomingDeadlines(): void {
   }
 }
 
-// shows statistics
+
+// DISPLAY STATISTICS
+
 function displayApplicationStatistics(): void {
-  totalApplicationsParagraph.textContent = `Total applications: ${applications.length}`; // all application, even the one where user did not apply
+
+  // Counts all applications, including the ones
+  // where the user did not apply.
+
+  totalApplicationsParagraph.textContent =
+    `Total applications: ${applications.length}`;
 
   statusCountsList.replaceChildren();
 
   for (const status of allowedStatuses) {
-    const count = applications.filter((application) => {
-      return application.status === status;
-    }).length;
+
+    const count = applications.filter(
+      (application) => {
+        return application.status === status;
+      }
+    ).length;
 
     const listItem = document.createElement("li");
+
     listItem.textContent = `${status}: ${count}`;
 
     statusCountsList.appendChild(listItem);
@@ -546,8 +1313,14 @@ function displayApplicationStatistics(): void {
 }
 
 
-// Submit buttoms (listeners)
-applicationForm.addEventListener("submit", handleApplicationSubmit);
+// EVENT LISTENERS
+
+applicationForm.addEventListener(
+  "submit",
+  (event) => {
+    void handleApplicationSubmit(event);
+  }
+);
 
 cancelButton.addEventListener("click", () => {
   resetApplicationForm();
@@ -561,8 +1334,80 @@ statusFilter.addEventListener("change", () => {
   displayApplications();
 });
 
-loadApplications();
-displayApplications();
 
-// things to do:
-// Improve storing method. Now it is localStorage: data belongs to the browser and website address so entering new website or clearing data removes evrething
+// AUTHENTICATION BUTTON LISTENERS
+
+signInButton.addEventListener("click", (event) => {
+  event.preventDefault();
+  void handleSignIn();
+});
+
+signUpButton.addEventListener("click", (event) => {
+  event.preventDefault();
+  void handleSignUp();
+});
+
+signOutButton.addEventListener("click", (event) => {
+  event.preventDefault();
+  void handleSignOut();
+});
+
+
+// AUTHENTICATION INITIALIZATION
+
+function initializeApp(): void {
+
+  renderAuthUI();
+  displayApplications();
+
+  if (supabase) {
+
+    // Automatically detects when the user signs in,
+    // signs out, or restores an existing session.
+
+    supabase.auth.onAuthStateChange(
+      (event, session) => {
+
+        if (
+          event === "INITIAL_SESSION" ||
+          event === "SIGNED_IN" ||
+          event === "SIGNED_OUT" ||
+          event === "USER_UPDATED"
+        ) {
+
+          // Run outside the authentication callback
+          // to avoid blocking other Supabase auth methods.
+
+          setTimeout(() => {
+
+            // Avoid unnecessarily reloading data when
+            // Supabase reports the same signed-in user.
+
+            if (
+              event === "SIGNED_IN" &&
+              !appState.isLoading &&
+              appState.userId === session?.user.id
+            ) {
+              return;
+            }
+
+            void handleAuthSession(session);
+
+          }, 0);
+        }
+      }
+    );
+
+  } else {
+
+    // If Supabase is not configured,
+    // the tracker still works in guest mode.
+
+    void handleAuthSession(null);
+  }
+}
+
+
+// START THE APPLICATION
+
+initializeApp();

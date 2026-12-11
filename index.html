@@ -9,6 +9,19 @@
 <body>
   <main class="tracker">
  <header class="page-header">
+  <div id="auth-container">
+    <div id="guest-view">
+        <span>Guest mode</span>
+        <button id="sign-in-btn">Sign in</button>
+        <button id="sign-up-btn">Create account</button>
+    </div>
+
+    <div id="user-view" hidden>
+        <span id="user-email"></span>
+        <span id="connection-status"></span>
+        <button id="sign-out-btn">Sign out</button>
+    </div>
+</div>
   <h1>Internship Tracker</h1>
   <p>Organize applications, track progress, and watch deadlines</p>
 </header>
@@ -98,8 +111,9 @@
   </main>
 
   <!-- Load the main.js file from the dist folder and execute it as a modern JavaScript module -->
-  <script type="module" src="./dist/main.js"></script>
+  <script type="module" src="/src/main.ts"></script>
 </body>
 </html>
 
 <!-- to run: npx tsc --watch -->
+ <!-- or if using VITE: npm run dev -->
